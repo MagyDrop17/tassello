@@ -86,6 +86,7 @@ tassello [options] [--ros-args ...]
       --tls                 serves HTTPS with a certificate it makes and keeps (in the auth dir)
       --tls-cert <file>     serves HTTPS with this certificate (PEM)...
       --tls-key <file>      ...and its private key (PEM)
+      --tls-ca <file>       also trusts this authority's certificates (PEM) when reaching robots
       --anonymous-role <r>  viewer: anyone not signed in watches, as a viewer
                             (kiosks); signing in operates. none: everyone signs in
       --frame-ancestors <l> sites that may frame the page, e.g. "'self' https://ops.example.com" ('none')
@@ -806,7 +807,9 @@ How it is protected:
   that does (it serves everything under `/`, its WebSockets at `/ws`, `/hub-link` and a hub's
   `/robots/…/ws`; forward `X-Forwarded-Proto`). A hub's tokens too cross HTTP readable: serve its
   robots over HTTPS. A robot's certificate no authority vouches for is pinned by the hub, once its
-  fingerprint is confirmed.
+  fingerprint is confirmed; a company's own authority is trusted with `--tls-ca <file>`. Where to
+  get a certificate (Let's Encrypt, Active Directory, step-ca, Tailscale), and how it is renewed
+  with no restart: **[docs/https.md](docs/https.md)**.
 
 The root, the home folder and the system's top folders (`/usr`, `/etc`…) are never deleted nor
 moved by the File Manager. Behind a proxy the addresses failed sign-ins slow down are the proxy's.

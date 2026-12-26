@@ -83,7 +83,9 @@ refused the hub.
 ### HTTPS
 
 Over HTTP, the token crosses the network readable, as passwords do: serve the robots over HTTPS
-(`--tls`, or `--tls-cert` and `--tls-key`). A certificate no authority vouches for (`--tls`'s,
+(`--tls`, or `--tls-cert` and `--tls-key`; where to get a certificate: [https.md](https.md)). A
+company's own authority is trusted if the hub's computer trusts it, or with `--tls-ca <file>` on
+the hub and on `tassello robots`. A certificate no authority vouches for (`--tls`'s,
 mkcert's) is shown when the robot is added, its fingerprint to check on the robot. With `--tls`,
 the robot prints it at every start; of a file:
 
@@ -92,7 +94,8 @@ openssl x509 -noout -fingerprint -sha256 -in cert.pem
 ```
 
 Confirmed, the hub pins it: it sends its token to that certificate only, and says so if the
-robot's certificate changes (remove the robot and add it again). `--tls`'s certificate is kept
+robot's certificate changes (remove the robot and add it again), unless an authority the hub
+trusts vouches for the new one, for the robot's address. `--tls`'s certificate is kept
 from one start to the next (in `~/.local/share/tassello/auth/tls/`) and renewed about every 26
 months: the hub must then add the robot again.
 

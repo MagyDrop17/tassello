@@ -1,0 +1,235 @@
+# HTTPS: which certificate
+
+Over plain HTTP, passwords, sessions and hubs' tokens cross the network readable. Tassello serves
+HTTPS by itself. This page is about where its certificate comes from.
+
+Words used here: a **robot** is a computer running Tassello. A **hub** is a Tassello that shows
+several robots ([fleet.md](fleet.md)). An **authority** (CA) is whoever signs certificates:
+browsers and hubs accept a certificate with no question when they trust its authority.
+
+## Which one is yours
+
+| Situation | Certificate from | Browser warning | Hubs after a renewal |
+|---|---|---|---|
+| Nothing: no domain, no company authority | Tassello itself: [`--tls`](#--tls-tassellos-own-certificate) | Once per device, and again after each renewal | Pinned: remove the robot and add it again (about every 26 months) |
+| A domain of your own | [Let's Encrypt](#a-domain-and-lets-encrypt) | None | Nothing to do |
+| Active Directory, or a company authority | [AD Certificate Services](#active-directory-certificate-services), or your authority | None on computers that trust it | Nothing to do, if the hub trusts the authority |
+| No company authority, and you want your own | [step-ca](#step-ca-your-own-authority) | None on devices that trust its root | Nothing to do, if the hub trusts the root |
+| Robots on a VPN | [Tailscale or NetBird](#tailscale-and-netbird) | None | Nothing to do |
+
+"Nothing to do" is for browsers and hubs. Phones using the app must still pair again after every
+renewal: see [Phones](#phones).
+
+## Certificate files
+
+Every option but `--tls` gives you two PEM files:
+
+```bash
+tassello --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
+```
+
+- The certificate file holds the robot's certificate first, then any intermediate authorities.
+- The key file must have no passphrase.
+- The certificate must name the address people and hubs use, e.g. `robot1.example.com`. A name
+  in a certificate does not cover the robot's IP address.
+- The user Tassello runs as must be able to read both files. If not, it does not start.
+
+**Renewed files are picked up without a restart.** Tassello looks at both files once a minute, and
+at once on `SIGHUP`. It uses the new pair only if it can be read and the key matches the
+certificate. If not, it keeps serving the previous one and says so in its log. It also warns when
+less than 14 days are left.
+
+To make it check now, when it runs [as a service](../README.md#as-a-service):
+
+```bash
+sudo systemctl kill --kill-who=main -s HUP tassello
+```
+
+`--kill-who=main` matters: without it, systemd also sends the signal to the terminals, commands
+and recordings Tassello started.
+
+**Started by hand in a terminal?** With HTTPS on (`--tls` or `--tls-cert`), `SIGHUP` means "check
+the certificate", not "stop". So Tassello keeps running after its terminal closes. Stop it with
+Ctrl-C before closing, or with `kill <pid>`. Better, run it as a service.
+
+## `--tls`: Tassello's own certificate
+
+Nothing to prepare: `tassello --tls`. See the **HTTPS** point of the README's
+[Security](../README.md#security) section. Browsers warn once per device, and hubs and phones pin
+the certificate.
+
+You can move to a certificate of an authority later: replace `--tls` with `--tls-cert` and
+`--tls-key`, and restart. See [Hubs](#hubs) for what hubs do then.
+
+## A domain and Let's Encrypt
+
+For a domain whose DNS you manage. With the DNS challenge, the robot needs no port open to the
+internet, and `robot1.example.com` may point to a private address. It does need to reach Let's
+Encrypt and your DNS provider.
+
+Install [certbot](https://certbot.eff.org/) and its
+[plugin for your DNS provider](https://eff-certbot.readthedocs.io/en/stable/using.html#dns-plugins)
+(it also tells how to give the plugin your provider's credentials):
+
+```bash
+sudo certbot certonly --dns-<provider> -d robot1.example.com
+```
+
+The files are in `/etc/letsencrypt/live/robot1.example.com/`: `fullchain.pem` and `privkey.pem`.
+If Tassello may read them, point at them:
+
+```bash
+tassello --tls-cert /etc/letsencrypt/live/robot1.example.com/fullchain.pem \
+         --tls-key /etc/letsencrypt/live/robot1.example.com/privkey.pem
+```
+
+By default only root may. Do not run Tassello as root for this: its terminals would be root's.
+Either give a group of the Tassello user read access to them, or copy them with a deploy hook,
+which certbot runs after each renewal. For a service running as the user `robot`, save this as
+`/etc/letsencrypt/renewal-hooks/deploy/tassello.sh`:
+
+```sh
+#!/bin/sh
+set -e
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/robot1.example.com ] || exit 0
+install -d -o robot -g robot -m 700 /etc/tassello/tls
+install -o robot -g robot -m 644 "$RENEWED_LINEAGE/fullchain.pem" /etc/tassello/tls/cert.pem
+install -o robot -g robot -m 600 "$RENEWED_LINEAGE/privkey.pem" /etc/tassello/tls/key.pem
+systemctl kill --kill-who=main -s HUP tassello || true
+```
+
+Make it executable, and run it once by hand, as certbot runs it only at renewals:
+
+```bash
+sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/tassello.sh
+sudo RENEWED_LINEAGE=/etc/letsencrypt/live/robot1.example.com \
+     /etc/letsencrypt/renewal-hooks/deploy/tassello.sh
+```
+
+Then start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`.
+The last line of the hook only saves the wait: Tassello would see the new files within a minute.
+
+## Active Directory Certificate Services
+
+Ask whoever runs your authority for a certificate from a **Web Server** template, with the
+robot's DNS name as its subject alternative name (SAN), e.g. `robot1.corp.example.com`. To get it
+as a `.pfx` file, the template must allow exporting the private key.
+
+Convert the `.pfx` to PEM. The first command takes the robot's certificate, the second adds the
+authorities the `.pfx` holds (export it with all certificates in the path):
+
+```bash
+openssl pkcs12 -in robot.pfx -clcerts -nokeys -out cert.pem
+openssl pkcs12 -in robot.pfx -cacerts -nokeys >> cert.pem
+openssl pkcs12 -in robot.pfx -nocerts -nodes -out key.pem
+chmod 600 key.pem
+```
+
+If OpenSSL 3 says the algorithm is unsupported (an old export), add `-legacy`. `key.pem` has no
+passphrase: keep it readable by the Tassello user only.
+
+Renewal is your authority's: replace the two files by hand, or let
+[certmonger](https://pagure.io/certmonger) renew them (it needs a way into AD CS, such as NDES).
+Tassello picks the new files up by itself.
+
+For hubs you also need the root authority's certificate, in PEM ("Base-64 encoded" when exported
+from Windows). From a binary (DER) `.cer`:
+
+```bash
+openssl x509 -inform der -in company-ca.cer -out company-ca.pem
+```
+
+## step-ca: your own authority
+
+[step-ca](https://smallstep.com/docs/step-ca/) is a small authority you run yourself. With the
+`step` tool set up on the robot to reach it
+([`step ca bootstrap`](https://smallstep.com/docs/step-cli/reference/ca/bootstrap/)):
+
+```bash
+step ca certificate robot1.lan cert.pem key.pem
+tassello --tls-cert cert.pem --tls-key key.pem
+```
+
+Its certificates are short-lived (24 hours unless the authority says otherwise), so renew them
+automatically. Keep this running, as a user who may write the files:
+
+```bash
+step ca renew --daemon cert.pem key.pem
+```
+
+Tassello sees the new files within a minute. To make it check at once, add
+`--exec "kill -HUP <Tassello's pid>"`. For a setup that survives restarts, use the systemd timer
+of [step-ca's renewal docs](https://smallstep.com/docs/step-ca/renewal/).
+
+With certificates that live less than 14 days, Tassello logs "expires on …: renew it" once a day
+even while renewal works. Check the date it gives before worrying.
+
+Browsers and hubs must trust the root authority. `step ca root root_ca.crt` downloads it.
+
+## Tailscale and NetBird
+
+**Tailscale.** With HTTPS certificates enabled for your tailnet
+([Tailscale's docs](https://tailscale.com/kb/1153/enabling-https)):
+
+```bash
+sudo tailscale cert robot1.<your-tailnet>.ts.net
+```
+
+It writes `robot1.<your-tailnet>.ts.net.crt` and `.key`: give them to `--tls-cert` and
+`--tls-key`, readable by the Tassello user. They expire after 90 days and nothing renews these
+files by itself: run the command again from a timer or cron, in the same folder. Use the
+`.ts.net` name in browsers and hubs.
+
+**NetBird.** Use NetBird's reverse proxy, which serves HTTPS in front of Tassello
+([NetBird's docs](https://docs.netbird.io/)), or bring certificate files from one of the options
+above.
+
+## Hubs
+
+A hub checks each robot's certificate. It trusts the public authorities Node.js ships with (Let's
+Encrypt among them), **those its own computer trusts**, and those of `--tls-ca`. The last two
+need Node.js 22.19 or later (or 24.5 or later) on the hub. On an older one, the computer's
+authorities are not used and `--tls-ca` stops with a message.
+
+For a company authority or step-ca, do one of these **on the hub**.
+
+Add the authority to the computer. On Debian or Ubuntu (the file must end in `.crt`):
+
+```bash
+sudo cp company-ca.pem /usr/local/share/ca-certificates/company-ca.crt
+sudo update-ca-certificates
+```
+
+Then restart the hub.
+
+Or give Tassello the file. Give it to the hub **and** to the `tassello robots` commands:
+
+```bash
+tassello --hub --tls-ca company-ca.pem
+tassello robots add tb1 https://robot1.corp.example.com:8080 --user admin --tls-ca company-ca.pem
+```
+
+A robot added with `--tls-ca` only, on a hub started without it, is added but not reached.
+
+Add each robot by the name in its certificate, not by its IP address. When the hub trusts the
+certificate, no `--fingerprint` is asked for.
+
+**Moving a robot from `--tls` to an authority's certificate.** The hub pinned the old
+certificate. It also accepts a new one that a trusted authority vouches for, **for the address the
+hub has for the robot**. So there is no need to remove and add the robot, if:
+
+- the hub trusts the authority (above), and
+- the new certificate names that address. A robot added as `https://10.0.0.21:8080` whose new
+  certificate only says `robot1.corp.example.com` must be removed and added again by name.
+
+```bash
+tassello robots remove tb1
+tassello robots add tb1 https://robot1.corp.example.com:8080 --user admin
+```
+
+## Phones
+
+The phone app (see [mobile.md](mobile.md)) still pins the certificate itself, whoever signed it.
+**After every renewal, phones must pair with the robot again.** With Let's Encrypt, Tailscale or
+step-ca, that is often: every few weeks, or daily. Phones' browsers are not affected: they behave
+like any browser.

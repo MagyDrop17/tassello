@@ -186,7 +186,7 @@ change asked: for fleets provisioned by script.
 | A Tassello shown in another's Web Page widget | Refused in a frame | `--frame-ancestors` with the other's address, and `--anonymous-role viewer` |
 | Robots on a trusted network that want things as before | Nothing, with `--no-auth` | Add `--no-auth` to the command; the server warns at every start |
 | Behind a reverse proxy | Works as before. The proxy's own login may now be redundant | Forward `X-Forwarded-Proto` and `X-Forwarded-Host`; note that failed sign-ins slow down by the proxy's address |
-| Served over plain HTTP | Works, but passwords cross the network readable; the server warns | `--tls` (self-signed: browsers warn once per device), `--tls-cert` and `--tls-key`, or HTTPS at the proxy |
+| Served over plain HTTP | Works, but passwords cross the network readable; the server warns | `--tls` (self-signed: browsers warn once per device), `--tls-cert` and `--tls-key`, or HTTPS at the proxy: see [https.md](https.md) |
 | Pages open on a robot while it upgrades | They reconnect, are refused, and go to the sign-in | Nothing |
 
 **For plugins** (`tassello/sdk` and `tassello/server` change, as a new minor version may):
