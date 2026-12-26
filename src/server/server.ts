@@ -15,10 +15,9 @@
 // without one): its widgets reach the ROS node the server keeps on that domain
 // (domains.ts), the rest (terminals, services, files) being shared.
 
-import { X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
-import { createServer as createTlsServer } from 'node:https';
+import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -53,6 +52,7 @@ import { Session } from './session.ts';
 import { SystemMonitor } from './system.ts';
 import { SystemdServices } from './systemd.ts';
 import { Terminals } from './terminals.ts';
+import { CertificateWatch, fingerprintOfPem, renewalWarning } from './tls_reload.ts';
 import { ownCertificate } from './tls_self_signed.ts';
 import { trustAuthorities } from './tls_trust.ts';
 import { TokenStore } from './tokens.ts';
@@ -196,14 +196,20 @@ export async function startServer(options: ServerOptions): Promise<void> {
   // PEM, whichever certificate it is
   const tls = own
     ? { cert: own.cert, key: own.key }
-    : files && { cert: readFileSync(files.cert), key: readFileSync(files.key) };
+    : files && { cert: readFileSync(files.cert, 'utf8'), key: readFileSync(files.key, 'utf8') };
+  // Swapped while running: the server is the HTTPS one made below
+  const certificate = tls
+    ? new CertificateWatch({
+        source: files ? { kind: 'files', ...files } : { kind: 'own', dir: tlsDir },
+        initial: tls,
+        apply: (pair) => (server as TlsServer).setSecureContext(pair),
+        logger,
+      })
+    : undefined;
   if (own) {
     logger.info(`HTTPS with Tassello's own certificate, SHA-256 ${own.fingerprint} (${tlsDir})`);
     if (own.made === 'renewed' || own.made === 'new-key') {
-      const reason = own.made === 'new-key' ? 'The kept key could not be used, so a new one was made. ' : '';
-      logger.warn(
-        `${reason}A new certificate: hubs and phones that pinned the old one must pair with this robot again (hubs: tassello robots remove <id>, then tassello robots add … --fingerprint ${own.fingerprint})`,
-      );
+      logger.warn(renewalWarning(own));
     }
   }
   const auth = new Auth({
@@ -220,7 +226,10 @@ export async function startServer(options: ServerOptions): Promise<void> {
     devices: new DeviceStore(path.join(authDir, 'devices.json')),
     robot: {
       identity: robot,
-      fingerprint: tls ? Buffer.from(new X509Certificate(tls.cert).fingerprint256.replaceAll(':', ''), 'hex').toString('base64url') : null,
+      // Of the certificate served now
+      get fingerprint() {
+        return certificate ? fingerprintOfPem(certificate.current.cert) : null;
+      },
       addresses: (req) => robotAddresses(req.headers, { port, tls: tls !== undefined, host: options.host }),
     },
     hub: isHub,
@@ -555,6 +564,7 @@ export async function startServer(options: ServerOptions): Promise<void> {
     robotStatus.stop();
     clearInterval(sweep);
     stopTokensWatch();
+    certificate?.stop();
     // Stops the robot if a page was driving it, while the node still runs
     for (const session of sessions) {
       session.close();
@@ -587,6 +597,13 @@ export async function startServer(options: ServerOptions): Promise<void> {
   }
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
+  // Without TLS, SIGHUP ends the process as ever
+  if (certificate) {
+    process.on('SIGHUP', () => {
+      logger.info('SIGHUP: checking the certificate');
+      void certificate.check();
+    });
+  }
 
   server.on('error', (e) => {
     logger.error(`HTTP server: ${errorMessage(e)}`);
@@ -596,4 +613,5 @@ export async function startServer(options: ServerOptions): Promise<void> {
   await new Promise<void>((resolve) => server.listen(port, options.host, resolve));
   logger.info(`Dashboard at ${options.tls ? 'https' : 'http'}://${os.hostname()}:${port}`);
   announcement?.start();
+  certificate?.start();
 }
