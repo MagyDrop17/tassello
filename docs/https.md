@@ -171,14 +171,30 @@ Browsers and hubs must trust the root authority. `step ca root root_ca.crt` down
 **Tailscale.** With HTTPS certificates enabled for your tailnet
 ([Tailscale's docs](https://tailscale.com/kb/1153/enabling-https)):
 
-```bash
-sudo tailscale cert robot1.<your-tailnet>.ts.net
+Tassello cannot read what `sudo tailscale cert` writes: the files are root's. So fetch them with a
+script that also hands them to the user Tassello runs as. For a service running as the user
+`robot`, save this as `/etc/cron.daily/tassello-cert` (no dot in the name, or cron skips it):
+
+```sh
+#!/bin/sh
+set -e
+install -d -o robot -g robot -m 700 /etc/tassello/tls
+tailscale cert --cert-file /etc/tassello/tls/cert.pem --key-file /etc/tassello/tls/key.pem \
+    robot1.<your-tailnet>.ts.net
+chown robot: /etc/tassello/tls/*.pem
+chmod 600 /etc/tassello/tls/key.pem
 ```
 
-It writes `robot1.<your-tailnet>.ts.net.crt` and `.key`: give them to `--tls-cert` and
-`--tls-key`, readable by the Tassello user. They expire after 90 days and nothing renews these
-files by itself: run the command again from a timer or cron, in the same folder. Use the
-`.ts.net` name in browsers and hubs.
+Make it executable and run it once now. Cron then runs it daily:
+
+```bash
+sudo chmod +x /etc/cron.daily/tassello-cert
+sudo /etc/cron.daily/tassello-cert
+```
+
+Start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`.
+It picks a renewed certificate up within a minute. Tailscale's certificates expire after 90 days.
+Use the `.ts.net` name in browsers and hubs.
 
 **NetBird.** Use NetBird's reverse proxy, which serves HTTPS in front of Tassello
 ([NetBird's docs](https://docs.netbird.io/)), or bring certificate files from one of the options
