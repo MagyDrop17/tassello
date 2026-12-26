@@ -12,10 +12,11 @@ import { isRole, ROLE_LABELS } from '../shared/auth.ts';
 import { forgetToken, pairRobot, UntrustedCertificate } from './pairing.ts';
 import { agentFor } from './robot_link.ts';
 import { checkMinRole, checkRobotId, checkRobotName, checkTags, RobotStore } from './robots.ts';
+import { trustAuthorities } from './tls_trust.ts';
 import { readSecret } from './users_cli.ts';
 import { defaultAuthDirectory, errorMessage } from './util.ts';
 
-export const ROBOTS_USAGE = `Usage: tassello robots <command> [--auth-dir <dir>]
+export const ROBOTS_USAGE = `Usage: tassello robots <command> [--auth-dir <dir>] [--tls-ca <file>]
 
   list                          the robots this hub reaches
   add <id> <address> [--name <name>] [--tags <a,b>] [--min-role <role>]
@@ -33,7 +34,8 @@ export const ROBOTS_USAGE = `Usage: tassello robots <command> [--auth-dir <dir>]
 
 The hub reaches its robots when started with --hub. The robots are in
 ~/.local/share/tassello/auth/robots.json (with their tokens) unless
---auth-dir: run the command as the server's user.`;
+--auth-dir: run the command as the server's user. --tls-ca: also trusts this
+authority's certificates (PEM) when reaching robots.`;
 
 // The exit code
 export async function robotsCommand(args: string[]): Promise<number> {
@@ -41,6 +43,7 @@ export async function robotsCommand(args: string[]): Promise<number> {
     args,
     options: {
       'auth-dir': { type: 'string' },
+      'tls-ca': { type: 'string' },
       name: { type: 'string' },
       tags: { type: 'string' },
       'min-role': { type: 'string' },
@@ -55,6 +58,7 @@ export async function robotsCommand(args: string[]): Promise<number> {
   const dir = values['auth-dir'] ? path.resolve(values['auth-dir']) : defaultAuthDirectory();
   const robots = new RobotStore(path.join(dir, 'robots.json'));
   try {
+    await trustAuthorities(values['tls-ca'] && path.resolve(values['tls-ca']));
     await robots.load();
     switch (command) {
       case 'list': {

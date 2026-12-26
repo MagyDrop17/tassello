@@ -78,8 +78,9 @@ export function probeCertificate(origin: string): Promise<{ fingerprint: string;
   });
 }
 
-// HTTPS whose peer must have that certificate (pinned): the TLS handshake is
-// checked before a byte of the request, its token among them, is sent
+// HTTPS whose peer must have that certificate (pinned), or one an authority now
+// vouches for, for that host: the TLS handshake is checked before a byte of
+// the request, its token among them, is sent
 class PinnedAgent extends https.Agent {
   private readonly fingerprint: string;
 
@@ -102,7 +103,10 @@ class PinnedAgent extends https.Agent {
     };
     socket.once('secureConnect', () => {
       const fingerprint = fingerprintOf(socket);
-      if (fingerprint === this.fingerprint) {
+      // [::1] in a URL
+      const host = (options.servername || options.host || '').replace(/^\[|\]$/g, '');
+      const vouched = () => socket.authorized && tls.checkServerIdentity(host, socket.getPeerCertificate()) === undefined;
+      if (fingerprint === this.fingerprint || vouched()) {
         tell(null);
       } else {
         socket.destroy();

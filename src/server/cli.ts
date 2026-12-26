@@ -53,6 +53,7 @@ Options:
       --tls                 serves HTTPS with a certificate it makes and keeps (in the auth dir)
       --tls-cert <file>     serves HTTPS with this certificate (PEM)...
       --tls-key <file>      ...and its private key (PEM)
+      --tls-ca <file>       also trusts this authority's certificates (PEM) when reaching robots
       --anonymous-role <role>
                             viewer: anyone who has not signed in watches, as a
                             viewer (kiosk screens); signing in operates. none:
@@ -137,6 +138,7 @@ async function main(argv: string[]): Promise<void> {
       tls: { type: 'boolean' },
       'tls-cert': { type: 'string' },
       'tls-key': { type: 'string' },
+      'tls-ca': { type: 'string' },
       'anonymous-role': { type: 'string', default: 'none' },
       'frame-ancestors': { type: 'string', default: DEFAULT_FRAME_ANCESTORS },
       hub: { type: 'boolean', default: false },
@@ -218,6 +220,7 @@ async function main(argv: string[]): Promise<void> {
       : values['tls-cert'] && values['tls-key']
         ? { cert: path.resolve(values['tls-cert']), key: path.resolve(values['tls-key']) }
         : undefined,
+    tlsCa: values['tls-ca'] === undefined ? undefined : path.resolve(values['tls-ca']),
   });
 }
 

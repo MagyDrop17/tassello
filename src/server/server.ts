@@ -54,6 +54,7 @@ import { SystemMonitor } from './system.ts';
 import { SystemdServices } from './systemd.ts';
 import { Terminals } from './terminals.ts';
 import { ownCertificate } from './tls_self_signed.ts';
+import { trustAuthorities } from './tls_trust.ts';
 import { TokenStore } from './tokens.ts';
 import { UserStore } from './users.ts';
 import {
@@ -88,6 +89,9 @@ export interface ServerOptions {
   // HTTPS with this certificate and its key (PEM files: --tls-cert, --tls-key)
   // or with Tassello's own (--tls), else HTTP
   tls?: { cert: string; key: string } | 'self-signed';
+  // An authority's certificates (PEM file, --tls-ca), trusted too when
+  // reaching robots
+  tlsCa?: string;
   // Who has not signed in: a viewer, or nobody (null, the default)
   anonymousRole?: 'viewer' | null;
   // The sites that may frame the page (util.ts checkFrameAncestors)
@@ -105,11 +109,16 @@ export interface ServerOptions {
 
 // Resolves once the server listens; the process exits when it stops
 export async function startServer(options: ServerOptions): Promise<void> {
+  // Before any connection is made
+  const authorities = await trustAuthorities(options.tlsCa);
   await rclnodejs.init();
   // Shut down below instead, after closing the connections
   rclnodejs.removeSignalHandlers();
   const node = new rclnodejs.Node(options.nodeName);
   const logger = node.getLogger();
+  if (options.tlsCa) {
+    logger.info(`Trusts the authorities in ${options.tlsCa} too (${authorities})`);
+  }
   // Before anything uses them
   await makeMessageCode(logger);
 
