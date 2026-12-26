@@ -22,7 +22,7 @@ renewal: see [Phones](#phones).
 
 ## Certificate files
 
-Every option but `--tls` gives you two PEM files:
+Every option but `--tls` and NetBird's proxy gives you two PEM files:
 
 ```bash
 tassello --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
@@ -37,7 +37,8 @@ tassello --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
 **Renewed files are picked up without a restart.** Tassello looks at both files once a minute, and
 at once on `SIGHUP`. It uses the new pair only if it can be read and the key matches the
 certificate. If not, it keeps serving the previous one and says so in its log. It also warns when
-less than 14 days are left.
+less than 14 days and less than a quarter of the certificate's lifetime are left, and once it has
+expired.
 
 To make it check now, when it runs [as a service](../README.md#as-a-service):
 
@@ -47,6 +48,9 @@ sudo systemctl kill --kill-who=main -s HUP tassello
 
 `--kill-who=main` matters: without it, systemd also sends the signal to the terminals, commands
 and recordings Tassello started.
+
+With `ExecReload=/bin/kill -HUP $MAINPID` in its unit, as the README's has,
+`sudo systemctl reload tassello` does the same.
 
 **Started by hand in a terminal?** With HTTPS on (`--tls` or `--tls-cert`), `SIGHUP` means "check
 the certificate", not "stop". So Tassello keeps running after its terminal closes. Stop it with
@@ -161,8 +165,8 @@ Tassello sees the new files within a minute. To make it check at once, add
 `--exec "kill -HUP <Tassello's pid>"`. For a setup that survives restarts, use the systemd timer
 of [step-ca's renewal docs](https://smallstep.com/docs/step-ca/renewal/).
 
-With certificates that live less than 14 days, Tassello logs "expires on …: renew it" once a day
-even while renewal works. Check the date it gives before worrying.
+For a 24 hour certificate, Tassello logs "expires on …: renew it" only when less than 6 hours are
+left: renewal is not working.
 
 Browsers and hubs must trust the root authority. `step ca root root_ca.crt` downloads it.
 
@@ -239,13 +243,22 @@ hub has for the robot**. So there is no need to remove and add the robot, if:
   certificate only says `robot1.corp.example.com` must be removed and added again by name.
 
 ```bash
-tassello robots remove tb1
-tassello robots add tb1 https://robot1.corp.example.com:8080 --user admin
+tassello robots remove tb1               # on the hub
+tassello tokens remove hub-<hostname>    # on the robot: the hub's token (tassello tokens list)
+tassello robots add tb1 https://robot1.corp.example.com:8080 --user admin   # on the hub
 ```
+
+Add `--tls-ca company-ca.pem` to the `add` if you use it. The hub cannot reach the robot to revoke
+its old token, hence the second command: run it as the user the robot's Tassello runs as.
+
+**What a pin is worth then.** Once an authority the hub trusts vouches for a pinned robot's
+certificate, the hub accepts it. So a pinned robot is only as safe as the authorities the hub's
+computer trusts (its system store, and `--tls-ca`). That includes the roots of TLS inspection
+(Zscaler, Netskope…) or of development tools (mkcert), where the computer has them.
 
 ## Phones
 
 The phone app (see [mobile.md](mobile.md)) still pins the certificate itself, whoever signed it.
 **After every renewal, phones must pair with the robot again.** With Let's Encrypt, Tailscale or
-step-ca, that is often: every few weeks, or daily. Phones' browsers are not affected: they behave
+step-ca, that is often: about every two months (Let's Encrypt, Tailscale), or daily (step-ca). Phones' browsers are not affected: they behave
 like any browser.

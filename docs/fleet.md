@@ -95,7 +95,10 @@ openssl x509 -noout -fingerprint -sha256 -in cert.pem
 
 Confirmed, the hub pins it: it sends its token to that certificate only, and says so if the
 robot's certificate changes (remove the robot and add it again), unless an authority the hub
-trusts vouches for the new one, for the robot's address. `--tls`'s certificate is kept
+trusts vouches for the new one, for the robot's address. So a pinned robot is only as safe as the
+authorities the hub's computer trusts (its system store, and `--tls-ca`): once one of them vouches
+for a certificate, the hub accepts it, TLS-inspection roots (Zscaler, Netskope…) and developer
+roots (mkcert) included. `--tls`'s certificate is kept
 from one start to the next (in `~/.local/share/tassello/auth/tls/`) and renewed about every 26
 months: the hub must then add the robot again.
 

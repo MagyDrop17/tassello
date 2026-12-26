@@ -102,7 +102,8 @@ the panels directory and `--hub` are also the node's parameters `port`, `panels_
 
 ### As a service
 
-To start it at boot, a systemd unit like this one (as the user the commands should run as):
+To start it at boot, a systemd unit like this one (as the user the commands should run as), saved
+as `/etc/systemd/system/tassello.service`:
 
 ```ini
 [Unit]
@@ -112,6 +113,8 @@ After=network-online.target
 [Service]
 User=robot
 ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && exec tassello'
+# systemctl reload: check the certificate. Only with --tls or --tls-cert: without, HUP stops it
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 
 [Install]
