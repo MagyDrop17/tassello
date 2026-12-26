@@ -24,8 +24,15 @@ async function authoritiesOf(file: string): Promise<string[]> {
   return [...new Set(found)];
 }
 
-// For every TLS connection made from here on; how many are the file's
+// For every TLS connection made from here on; how many are the file's. A Node
+// before 22.19 (or 24.5) cannot set them: it keeps its own, and takes no file
 export async function trustAuthorities(caFile?: string): Promise<number> {
+  if (typeof tls.setDefaultCACertificates !== 'function' || typeof tls.getCACertificates !== 'function') {
+    if (caFile !== undefined) {
+      throw new Error(`--tls-ca needs Node 22.19 or later (this is ${process.version})`);
+    }
+    return 0;
+  }
   const own = caFile === undefined ? [] : await authoritiesOf(caFile);
   const all = [...tls.getCACertificates('default'), ...tls.getCACertificates('system'), ...own];
   tls.setDefaultCACertificates([...new Set(all.map((pem) => pem.trim()))]);
