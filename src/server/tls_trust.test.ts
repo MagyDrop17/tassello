@@ -116,6 +116,20 @@ test('a pinned self-signed robot whose pin matches is still accepted', { skip },
   assert.equal((await get(url, fingerprint)).status, 200);
 });
 
+test('a pinned robot reached by an IP address its vouched certificate names is accepted', { skip }, async (t) => {
+  const company = await authority();
+  const url = await serve(t, company.leaf(['IP:127.0.0.1']));
+  await trustAuthorities(company.caFile);
+  assert.equal((await get(url.replace('localhost', '127.0.0.1'), OTHER)).status, 200);
+});
+
+test('a pinned robot reached by IP with a vouched certificate naming only a host is refused', { skip }, async (t) => {
+  const company = await authority();
+  const url = await serve(t, company.leaf(['localhost']));
+  await trustAuthorities(company.caFile);
+  await assert.rejects(get(url.replace('localhost', '127.0.0.1'), OTHER), /certificate changed/);
+});
+
 // As on a Node before 22.19, which has no way to set them
 async function withoutCaFunctions(run: () => Promise<void>): Promise<void> {
   const { getCACertificates, setDefaultCACertificates } = tls;
@@ -136,7 +150,7 @@ test('trustAuthorities() with no file does nothing on a Node that cannot set aut
 test('--tls-ca on a Node that cannot set authorities is an error saying which Node can', async () => {
   await withoutCaFunctions(async () => {
     await assert.rejects(trustAuthorities(path.join(dir, 'ca.pem')), {
-      message: `--tls-ca needs Node 22.19 or later (this is ${process.version})`,
+      message: `--tls-ca needs Node 22.19+ or 24.5+ (this is ${process.version})`,
     });
   });
 });

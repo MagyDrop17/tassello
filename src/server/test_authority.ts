@@ -40,7 +40,7 @@ export function makeAuthority(dir: string): {
       newKey(name, `/CN=${hostnames[0]}`);
       sign(
         name,
-        [`subjectAltName=${hostnames.map((host) => `DNS:${host}`).join(',')}`, 'extendedKeyUsage=serverAuth'],
+        [`subjectAltName=${hostnames.map((host) => (host.startsWith('IP:') ? host : `DNS:${host}`)).join(',')}`, 'extendedKeyUsage=serverAuth'],
         ['-CA', file('ca.pem'), '-CAkey', file('ca.key'), '-set_serial', String(leaves)],
       );
       return { cert: readFileSync(file(`${name}.pem`), 'utf8'), key: readFileSync(file(`${name}.key`), 'utf8') };

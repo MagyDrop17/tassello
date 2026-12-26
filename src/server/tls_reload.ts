@@ -83,12 +83,17 @@ export class CertificateWatch {
   }
 
   // True when a new pair was applied. One check at a time: a SIGHUP may come
-  // during the timer's.
+  // during the timer's. Never rejects: its callers do not wait for it.
   check(): Promise<boolean> {
     const result = this.checking.then(async () => {
       const source = this.source;
-      const applied = source.kind === 'files' ? await this.checkFiles(source) : await this.checkOwn(source.dir);
-      this.warnExpiry();
+      let applied = false;
+      try {
+        applied = source.kind === 'files' ? await this.checkFiles(source) : await this.checkOwn(source.dir);
+        this.warnExpiry();
+      } catch (e) {
+        this.logger.warn(`The certificate check failed (${errorMessage(e)})`);
+      }
       return applied;
     });
     this.checking = result;
@@ -115,6 +120,7 @@ export class CertificateWatch {
       checkPair(pair);
       this.apply(pair);
       this.current = pair;
+      this.expiryWarned = -Infinity;
       this.refused = undefined;
       this.logger.info(`New certificate from ${cert}, SHA-256 ${new X509Certificate(pair.cert).fingerprint256}`);
       return true;
@@ -123,7 +129,7 @@ export class CertificateWatch {
       const refused = state ?? errorMessage(e);
       if (refused !== this.refused) {
         this.refused = refused;
-        this.logger.warn(`${cert}/${key} changed but cannot be used (${errorMessage(e)}): still serving the previous certificate`);
+        this.logger.warn(`${cert} and ${key} changed but cannot be used (${errorMessage(e)}): still serving the previous certificate`);
       }
       return false;
     }
@@ -139,6 +145,7 @@ export class CertificateWatch {
       const pair = { cert: own.cert, key: own.key };
       this.apply(pair);
       this.current = pair;
+      this.expiryWarned = -Infinity;
       this.logger.warn(renewalWarning(own));
       return true;
     } catch (e) {
@@ -147,15 +154,18 @@ export class CertificateWatch {
     }
   }
 
-  // Below EXPIRY_DAYS left, at most once a day
+  // Below EXPIRY_DAYS and a quarter of its life left (a day's certificate is
+  // renewed all the time), at most once a day
   private warnExpiry(): void {
     const now = this.now().getTime();
-    const { validTo } = new X509Certificate(this.current.cert);
+    const { validFrom, validTo } = new X509Certificate(this.current.cert);
     const left = Date.parse(validTo) - now;
+    const soon = left < EXPIRY_DAYS * DAY && left < (Date.parse(validTo) - Date.parse(validFrom)) / 4;
     // A minute's grace: a day's timer may fire a moment early
-    if (left < EXPIRY_DAYS * DAY && now - this.expiryWarned >= DAY - 60_000) {
+    if (soon && now - this.expiryWarned >= DAY - 60_000) {
       this.expiryWarned = now;
-      this.logger.warn(`The certificate expires on ${validTo} (${Math.floor(left / DAY)} days): renew it`);
+      const when = left > 0 ? `expires on ${validTo} (${Math.floor(left / DAY)} days)` : `expired on ${validTo}`;
+      this.logger.warn(`The certificate ${when}: renew it`);
     }
   }
 }

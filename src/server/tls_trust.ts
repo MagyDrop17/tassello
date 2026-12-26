@@ -29,7 +29,7 @@ async function authoritiesOf(file: string): Promise<string[]> {
 export async function trustAuthorities(caFile?: string): Promise<number> {
   if (typeof tls.setDefaultCACertificates !== 'function' || typeof tls.getCACertificates !== 'function') {
     if (caFile !== undefined) {
-      throw new Error(`--tls-ca needs Node 22.19 or later (this is ${process.version})`);
+      throw new Error(`--tls-ca needs Node 22.19+ or 24.5+ (this is ${process.version})`);
     }
     return 0;
   }

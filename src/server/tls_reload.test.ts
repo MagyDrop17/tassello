@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,7 @@ import { connect } from 'node:tls';
 
 import { CertificateWatch, checkPair, fingerprintOfPem, type Pair } from './tls_reload.ts';
 import { makeCertificate, ownCertificate } from './tls_self_signed.ts';
+import { hasOpenssl } from './test_authority.ts';
 
 const DAY = 86_400_000;
 
@@ -136,7 +138,7 @@ test('a new certificate with the old key is kept out, warned once, then applied 
   assert.deepEqual(applied, []);
   assert.deepEqual(watch.current, initial);
   assert.deepEqual(logger.logged.warn, [
-    `${cert}/${key} changed but cannot be used (the key is not the certificate's): still serving the previous certificate`,
+    `${cert} and ${key} changed but cannot be used (the key is not the certificate's): still serving the previous certificate`,
   ]);
 
   await replace(key, next.key);
@@ -270,6 +272,92 @@ test('a certificate with less than 14 days left is warned at start, not twice in
   now = new Date(now.getTime() + DAY);
   await watch.check();
   assert.deepEqual(logger.logged.warn.slice(1), [`The certificate expires on ${validTo} (7 days): renew it`]);
+});
+
+// A certificate valid for that many days from now, with openssl
+async function makeDated(t: TestContext, days: number): Promise<Pair> {
+  const dir = await temporaryDirectory(t);
+  const cert = path.join(dir, 'cert.pem');
+  const key = path.join(dir, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-subj', '/CN=robot', '-days', String(days), '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  return { cert: await readFile(cert, 'utf8'), key: await readFile(key, 'utf8') };
+}
+
+// What is warned when that long is left of it
+async function warnedWith(t: TestContext, pair: Pair, left: number): Promise<string[]> {
+  const { cert, key } = await watchFiles(t, pair);
+  const logger = recorder();
+  const now = new Date(Date.parse(new X509Certificate(pair.cert).validTo) - left);
+  const watch = new CertificateWatch({ source: { kind: 'files', cert, key }, initial: pair, apply: () => {}, logger, now: () => now });
+  await watch.check();
+  return logger.logged.warn;
+}
+
+const HOUR = 3_600_000;
+
+test('a short-lived certificate is warned of in its last quarter only', { skip: !hasOpenssl && 'no openssl' }, async (t) => {
+  const pair = await makeDated(t, 1);
+  const { validTo } = new X509Certificate(pair.cert);
+
+  assert.deepEqual(await warnedWith(t, pair, 20 * HOUR), []);
+  assert.deepEqual(await warnedWith(t, pair, 5 * HOUR), [`The certificate expires on ${validTo} (0 days): renew it`]);
+});
+
+test('a 90 day certificate with 10 days left is warned of', { skip: !hasOpenssl && 'no openssl' }, async (t) => {
+  const pair = await makeDated(t, 90);
+  const { validTo } = new X509Certificate(pair.cert);
+
+  assert.deepEqual(await warnedWith(t, pair, 10 * DAY), [`The certificate expires on ${validTo} (10 days): renew it`]);
+});
+
+test('an expired certificate is said to have expired', async (t) => {
+  const pair = makePair();
+  const { validTo } = new X509Certificate(pair.cert);
+
+  assert.deepEqual(await warnedWith(t, pair, -HOUR), [`The certificate expired on ${validTo}: renew it`]);
+});
+
+test('a new certificate near its expiry is warned of at once, though one was today', async (t) => {
+  // Valid 825 days from the day before it is made
+  const nearly = () => makePair(new Date(Date.now() - 815 * DAY));
+  const { cert, key, logger, watch } = await watchFiles(t, nearly());
+  await watch.check();
+  const next = nearly();
+  await replace(cert, next.cert);
+  await replace(key, next.key);
+
+  assert.equal(await watch.check(), true);
+
+  assert.equal(logger.logged.warn.length, 2);
+  assert.equal(logger.logged.warn[1], `The certificate expires on ${new X509Certificate(next.cert).validTo} (8 days): renew it`);
+});
+
+test('a check that fails unexpectedly neither rejects nor stops the next ones', async (t) => {
+  const initial = makePair();
+  const { cert, key } = await watchFiles(t, initial);
+  const logger = recorder();
+  let broken = true;
+  const watch = new CertificateWatch({
+    source: { kind: 'files', cert, key },
+    initial,
+    apply: () => {},
+    logger,
+    now: () => {
+      if (broken) {
+        throw new Error('no clock');
+      }
+      return new Date();
+    },
+  });
+  const next = makePair();
+  await replace(cert, next.cert);
+  await replace(key, next.key);
+
+  // Applied before it failed
+  assert.equal(await watch.check(), true);
+  assert.deepEqual(logger.logged.warn, ['The certificate check failed (no clock)']);
+  broken = false;
+  assert.equal(await watch.check(), false);
 });
 
 test('fingerprintOfPem matches the base64url SHA-256 of the certificate\'s DER', () => {
