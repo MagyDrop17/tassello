@@ -132,7 +132,8 @@ export class CertificateWatch {
   private async checkOwn(dir: string): Promise<boolean> {
     try {
       const own = await ownCertificate(dir, { now: this.now() });
-      if (own.made === 'kept') {
+      // Not by `made`: another process may have renewed it, or an apply failed
+      if (own.cert === this.current.cert) {
         return false;
       }
       const pair = { cert: own.cert, key: own.key };

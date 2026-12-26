@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { createHash, createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
@@ -203,6 +203,45 @@ test('own: a renewal is applied with the renewal warning', async (t) => {
   const fingerprint = new X509Certificate(applied[0].cert).fingerprint256;
   assert.deepEqual(logger.logged.warn, [
     `A new certificate: hubs and phones that pinned the old one must pair with this robot again (hubs: tassello robots remove <id>, then tassello robots add … --fingerprint ${fingerprint})`,
+  ]);
+});
+
+test('own: a certificate renewed by someone else is applied, after an apply that failed too', async (t) => {
+  const dir = await temporaryDirectory(t);
+  const first = await ownCertificate(dir);
+  const applied: Pair[] = [];
+  const logger = recorder();
+  let broken = false;
+  const watch = new CertificateWatch({
+    source: { kind: 'own', dir },
+    initial: { cert: first.cert, key: first.key },
+    apply: (pair) => {
+      if (broken) {
+        throw new Error('no');
+      }
+      applied.push(pair);
+    },
+    logger,
+  });
+  assert.equal(await watch.check(), false);
+
+  // As another process on the same directory would: the kept key, a new certificate
+  const cert = makeCertificate(createPrivateKey(first.key), { dns: ['localhost'], ips: [] }, new Date());
+  await replace(path.join(dir, 'cert.pem'), cert);
+  assert.equal((await ownCertificate(dir)).made, 'kept');
+  broken = true;
+  assert.equal(await watch.check(), false);
+  assert.equal(watch.current.cert, first.cert);
+  broken = false;
+  logger.logged.warn.length = 0;
+
+  assert.equal(await watch.check(), true);
+  assert.equal(await watch.check(), false);
+
+  assert.deepEqual(applied, [{ cert, key: first.key }]);
+  assert.deepEqual(watch.current, applied[0]);
+  assert.deepEqual(logger.logged.warn, [
+    `A new certificate: hubs and phones that pinned the old one must pair with this robot again (hubs: tassello robots remove <id>, then tassello robots add … --fingerprint ${new X509Certificate(cert).fingerprint256})`,
   ]);
 });
 
