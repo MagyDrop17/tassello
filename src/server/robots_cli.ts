@@ -58,7 +58,7 @@ export async function robotsCommand(args: string[]): Promise<number> {
   const dir = values['auth-dir'] ? path.resolve(values['auth-dir']) : defaultAuthDirectory();
   const robots = new RobotStore(path.join(dir, 'robots.json'));
   try {
-    await trustAuthorities(values['tls-ca'] && path.resolve(values['tls-ca']));
+    await trustAuthorities(values['tls-ca'] && path.resolve(values['tls-ca']), (message) => console.warn(message));
     await robots.load();
     switch (command) {
       case 'list': {

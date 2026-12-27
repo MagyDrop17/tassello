@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -147,13 +147,16 @@ test('a new certificate with the old key is kept out, warned once, then applied 
   assert.equal(logger.logged.warn.length, 1);
 });
 
-test('an unreadable or broken certificate file is kept out', async (t) => {
+test('an unreadable or broken certificate file is kept out, warned of when the next check finds it too', async (t) => {
   const { cert, key, initial, applied, logger, watch } = await watchFiles(t);
   await watch.check();
 
   await replace(cert, 'not a certificate');
   assert.equal(await watch.check(), false);
+  assert.deepEqual(logger.logged.warn, []);
+  assert.equal(await watch.check(), false);
   await rm(cert);
+  assert.equal(await watch.check(), false);
   assert.equal(await watch.check(), false);
   assert.equal(await watch.check(), false);
 
@@ -169,14 +172,89 @@ test('an unreadable or broken certificate file is kept out', async (t) => {
   await replace(key, next.key);
   assert.equal(await watch.check(), true);
 
-  // Gone, back as served, gone again: warned each time it goes
+  // Gone, back as served, gone again: warned each time it stays gone
   await rm(cert);
+  await watch.check();
   await watch.check();
   await writeFile(cert, next.cert);
   await watch.check();
   await rm(cert);
   await watch.check();
+  await watch.check();
   assert.equal(logger.logged.warn.length, 4);
+});
+
+test('a renewal caught between its certificate and its key is not warned of', async (t) => {
+  const { cert, key, applied, logger, watch } = await watchFiles(t);
+  await watch.check();
+  const next = makePair();
+
+  await replace(cert, next.cert);
+  assert.equal(await watch.check(), false);
+  await replace(key, next.key);
+  assert.equal(await watch.check(), true);
+
+  assert.deepEqual(applied, [next]);
+  assert.deepEqual(logger.logged.warn, []);
+});
+
+test('an expired certificate is not applied', async (t) => {
+  const { cert, key, initial, applied, logger, watch } = await watchFiles(t);
+  await watch.check();
+  const old = makePair(new Date(Date.now() - 900 * DAY));
+
+  await replace(cert, old.cert);
+  await replace(key, old.key);
+  await watch.check();
+  assert.equal(await watch.check(), false);
+
+  assert.deepEqual(applied, []);
+  assert.deepEqual(watch.current, initial);
+  assert.match(logger.logged.warn[0], /cannot be used \(it expired on .+\)/);
+});
+
+test('own: a key file spoilt while running is written again from the key in use, the other kept aside', async (t) => {
+  const dir = await temporaryDirectory(t);
+  const first = await ownCertificate(dir);
+  const applied: Pair[] = [];
+  const logger = recorder();
+  const watch = new CertificateWatch({
+    source: { kind: 'own', dir },
+    initial: { cert: first.cert, key: first.key },
+    apply: (pair) => applied.push(pair),
+    logger,
+  });
+  await writeFile(path.join(dir, 'key.pem'), 'spoilt');
+
+  assert.equal(await watch.check(), false);
+
+  assert.deepEqual(applied, []);
+  assert.equal(await readFile(path.join(dir, 'key.pem'), 'utf8'), first.key);
+  const aside = (await readdir(dir)).filter((name) => name.startsWith('key.pem.bad-'));
+  assert.equal(aside.length, 1);
+  assert.equal(await readFile(path.join(dir, aside[0]), 'utf8'), 'spoilt');
+  assert.equal(logger.logged.warn.length, 1);
+  assert.match(logger.logged.warn[0], /written again from the key in use/);
+});
+
+test('own: a key file gone while running, at renewal time, keeps the key', async (t) => {
+  const dir = await temporaryDirectory(t);
+  const first = await ownCertificate(dir);
+  let now = new Date();
+  const applied: Pair[] = [];
+  const watch = new CertificateWatch({
+    source: { kind: 'own', dir },
+    initial: { cert: first.cert, key: first.key },
+    apply: (pair) => applied.push(pair),
+    logger: recorder(),
+    now: () => now,
+  });
+  await rm(path.join(dir, 'key.pem'));
+  now = new Date(now.getTime() + 800 * DAY);
+
+  assert.equal(await watch.check(), true);
+  assert.equal(applied[0].key, first.key);
+  assert.equal(await readFile(path.join(dir, 'key.pem'), 'utf8'), first.key);
 });
 
 test('own: a renewal is applied with the renewal warning', async (t) => {
@@ -195,7 +273,7 @@ test('own: a renewal is applied with the renewal warning', async (t) => {
   assert.equal(await watch.check(), false);
 
   now = new Date(now.getTime() + 800 * DAY);
-  // At once, as a timer and a SIGHUP may be: renewed once
+  // At once, as two timers may be: renewed once
   assert.deepEqual(await Promise.all([watch.check(), watch.check()]), [true, false]);
 
   assert.equal(applied.length, 1);
@@ -336,11 +414,14 @@ test('a check that fails unexpectedly neither rejects nor stops the next ones', 
   const initial = makePair();
   const { cert, key } = await watchFiles(t, initial);
   const logger = recorder();
-  let broken = true;
+  // The clock fails once the pair is applied
+  let broken = false;
   const watch = new CertificateWatch({
     source: { kind: 'files', cert, key },
     initial,
-    apply: () => {},
+    apply: () => {
+      broken = true;
+    },
     logger,
     now: () => {
       if (broken) {

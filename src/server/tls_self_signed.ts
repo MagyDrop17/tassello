@@ -9,7 +9,7 @@ import {
   X509Certificate,
   type KeyObject,
 } from 'node:crypto';
-import { chmod, mkdir, readFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename } from 'node:fs/promises';
 import os, { type NetworkInterfaceInfo } from 'node:os';
 import path from 'node:path';
 import {
@@ -146,6 +146,8 @@ export interface OwnCertificate {
   // 'first': there was no key. 'renewed': a new certificate for the kept key.
   // 'new-key': the key there was could not be used.
   made: 'kept' | 'first' | 'renewed' | 'new-key';
+  // The key file was written again from the key in use (inUse)
+  restored?: boolean;
 }
 
 // Undefined only if there is no such file: one that cannot be read is an error
@@ -185,16 +187,20 @@ function reusable(pem: string, key: KeyObject, now: Date): X509Certificate | und
 
 // The key and certificate kept in dir, made or renewed as needed. The key stays
 // for as long as it is usable, so whoever trusts it need not do so again.
+// A running server passes the key it serves (inUse): a key file gone or spoilt
+// is written again from it, never replaced by a new key.
 export async function ownCertificate(
   dir: string,
   {
     now = new Date(),
     hostname = os.hostname(),
     interfaces = os.networkInterfaces(),
+    inUse,
   }: {
     now?: Date;
     hostname?: string;
     interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+    inUse?: string;
   } = {},
 ): Promise<OwnCertificate> {
   const today = now < EARLIEST ? EARLIEST : now;
@@ -206,6 +212,16 @@ export async function ownCertificate(
   let made: OwnCertificate['made'] = 'renewed';
   let keyPem = await readIfThere(keyFile);
   let key = keyPem === undefined ? undefined : usableKey(keyPem);
+  const restored = (keyPem === undefined || !key) && inUse !== undefined;
+  if (restored) {
+    // Kept aside, not written over: it may be someone's
+    if (keyPem !== undefined) {
+      await rename(keyFile, `${keyFile}.bad-${now.getTime()}`);
+    }
+    keyPem = inUse;
+    key = createPrivateKey(inUse);
+    await writePrivateFile(keyFile, keyPem);
+  }
   if (keyPem === undefined || !key) {
     made = keyPem === undefined ? 'first' : 'new-key';
     key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey;
@@ -215,11 +231,11 @@ export async function ownCertificate(
     const cert = await readIfThere(certFile);
     const kept = cert === undefined ? undefined : reusable(cert, key, today);
     if (cert !== undefined && kept) {
-      return { cert, key: keyPem, fingerprint: kept.fingerprint256, made: 'kept' };
+      return { cert, key: keyPem, fingerprint: kept.fingerprint256, made: 'kept', restored };
     }
   }
 
   const cert = makeCertificate(key, certificateNames(hostname, interfaces), today);
   await writePrivateFile(certFile, cert);
-  return { cert, key: keyPem, fingerprint: new X509Certificate(cert).fingerprint256, made };
+  return { cert, key: keyPem, fingerprint: new X509Certificate(cert).fingerprint256, made, restored };
 }

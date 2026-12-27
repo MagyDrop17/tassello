@@ -15,6 +15,7 @@
 // without one): its widgets reach the ROS node the server keeps on that domain
 // (domains.ts), the rest (terminals, services, files) being shared.
 
+import { createPrivateKey } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
@@ -52,7 +53,7 @@ import { Session } from './session.ts';
 import { SystemMonitor } from './system.ts';
 import { SystemdServices } from './systemd.ts';
 import { Terminals } from './terminals.ts';
-import { CertificateWatch, fingerprintOfPem, renewalWarning } from './tls_reload.ts';
+import { CertificateWatch, checkPair, fingerprintOfPem, renewalWarning } from './tls_reload.ts';
 import { ownCertificate } from './tls_self_signed.ts';
 import { trustAuthorities } from './tls_trust.ts';
 import { TokenStore } from './tokens.ts';
@@ -107,10 +108,34 @@ export interface ServerOptions {
   announce: boolean;
 }
 
+// The PEM files of --tls-cert and --tls-key, each error naming its file
+function readPair(files: { cert: string; key: string }): { cert: string; key: string } {
+  const read = (flag: string, file: string) => {
+    try {
+      return readFileSync(file, 'utf8');
+    } catch (e) {
+      throw new Error(`${flag} ${file}: ${errorMessage(e)}`);
+    }
+  };
+  const pair = { cert: read('--tls-cert', files.cert), key: read('--tls-key', files.key) };
+  try {
+    createPrivateKey(pair.key);
+  } catch (e) {
+    throw new Error(`--tls-key ${files.key}: ${errorMessage(e)} (a key with a passphrase cannot be used)`);
+  }
+  try {
+    checkPair(pair);
+  } catch (e) {
+    throw new Error(`--tls-cert ${files.cert} with --tls-key ${files.key}: ${errorMessage(e)}`);
+  }
+  return pair;
+}
+
 // Resolves once the server listens; the process exits when it stops
 export async function startServer(options: ServerOptions): Promise<void> {
   // Before any connection is made
-  const authorities = await trustAuthorities(options.tlsCa);
+  const trustWarnings: string[] = [];
+  const authorities = await trustAuthorities(options.tlsCa, (message) => trustWarnings.push(message));
   await rclnodejs.init();
   // Shut down below instead, after closing the connections
   rclnodejs.removeSignalHandlers();
@@ -119,6 +144,7 @@ export async function startServer(options: ServerOptions): Promise<void> {
   if (options.tlsCa) {
     logger.info(`Trusts the authorities in ${options.tlsCa} too (${authorities})`);
   }
+  trustWarnings.forEach((message) => logger.warn(message));
   // Before anything uses them
   await makeMessageCode(logger);
 
@@ -196,13 +222,19 @@ export async function startServer(options: ServerOptions): Promise<void> {
   // PEM, whichever certificate it is
   const tls = own
     ? { cert: own.cert, key: own.key }
-    : files && { cert: readFileSync(files.cert, 'utf8'), key: readFileSync(files.key, 'utf8') };
-  // Swapped while running: the server is the HTTPS one made below
+    : files && readPair(files);
+  // Swapped while running, once the HTTPS server made below is there
+  let secure: ((pair: { cert: string; key: string }) => void) | undefined;
   const certificate = tls
     ? new CertificateWatch({
         source: files ? { kind: 'files', ...files } : { kind: 'own', dir: tlsDir },
         initial: tls,
-        apply: (pair) => (server as TlsServer).setSecureContext(pair),
+        apply: (pair) => {
+          if (!secure) {
+            throw new Error('not serving yet');
+          }
+          secure(pair);
+        },
         logger,
       })
     : undefined;
@@ -401,6 +433,9 @@ export async function startServer(options: ServerOptions): Promise<void> {
   const server = tls
     ? createTlsServer(tls, handler)
     : createServer(handler);
+  if (tls) {
+    secure = (pair) => (server as TlsServer).setSecureContext(pair);
+  }
   // Uploads and downloads of the File Manager take as long as they take
   server.requestTimeout = 0;
 
@@ -597,13 +632,6 @@ export async function startServer(options: ServerOptions): Promise<void> {
   }
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
-  // Without TLS, SIGHUP ends the process as ever
-  if (certificate) {
-    process.on('SIGHUP', () => {
-      logger.info('SIGHUP: checking the certificate');
-      void certificate.check();
-    });
-  }
 
   server.on('error', (e) => {
     logger.error(`HTTP server: ${errorMessage(e)}`);

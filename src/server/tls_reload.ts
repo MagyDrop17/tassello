@@ -43,9 +43,12 @@ export class CertificateWatch {
   // The files' stats as last read, and as last warned of
   private read: string | undefined;
   private refused: string | undefined;
+  // A state of the files that could not be used, seen once: one written half
+  // (a renewal between its certificate and its key) is not warned of
+  private doubted: string | undefined;
   private expiryWarned = -Infinity;
   private checking: Promise<unknown> = Promise.resolve();
-  private timers: NodeJS.Timeout[] = [];
+  private timer: NodeJS.Timeout | undefined;
 
   constructor({
     source,
@@ -67,23 +70,22 @@ export class CertificateWatch {
     this.now = now;
   }
 
+  // Each check warns of an expiry too
   start(): void {
+    this.stop();
     this.warnExpiry();
     const every = this.source.kind === 'files' ? FILES_EVERY_MS : DAY;
-    this.timers = [
-      setInterval(() => void this.check(), every),
-      setInterval(() => this.warnExpiry(), DAY),
-    ];
-    this.timers.forEach((timer) => timer.unref());
+    this.timer = setInterval(() => void this.check(), every);
+    this.timer.unref();
   }
 
   stop(): void {
-    this.timers.forEach((timer) => clearInterval(timer));
-    this.timers = [];
+    clearInterval(this.timer);
+    this.timer = undefined;
   }
 
-  // True when a new pair was applied. One check at a time: a SIGHUP may come
-  // during the timer's. Never rejects: its callers do not wait for it.
+  // True when a new pair was applied. One check at a time. Never rejects: its
+  // callers do not wait for it.
   check(): Promise<boolean> {
     const result = this.checking.then(async () => {
       const source = this.source;
@@ -115,18 +117,30 @@ export class CertificateWatch {
       if (pair.cert === this.current.cert && pair.key === this.current.key) {
         // Good again: the next failure is warned of
         this.refused = undefined;
+        this.doubted = undefined;
         return false;
       }
       checkPair(pair);
+      // Not one that is not yet valid: a robot's clock may be behind
+      const { validTo } = new X509Certificate(pair.cert);
+      if (Date.parse(validTo) <= this.now().getTime()) {
+        throw new Error(`it expired on ${validTo}`);
+      }
       this.apply(pair);
       this.current = pair;
       this.expiryWarned = -Infinity;
       this.refused = undefined;
+      this.doubted = undefined;
       this.logger.info(`New certificate from ${cert}, SHA-256 ${new X509Certificate(pair.cert).fingerprint256}`);
       return true;
     } catch (e) {
-      // Once for each state of the files
+      // Once for each state of the files, if the next check finds it too
       const refused = state ?? errorMessage(e);
+      if (refused !== this.doubted) {
+        this.doubted = refused;
+        this.read = undefined;
+        return false;
+      }
       if (refused !== this.refused) {
         this.refused = refused;
         this.logger.warn(`${cert} and ${key} changed but cannot be used (${errorMessage(e)}): still serving the previous certificate`);
@@ -137,7 +151,10 @@ export class CertificateWatch {
 
   private async checkOwn(dir: string): Promise<boolean> {
     try {
-      const own = await ownCertificate(dir, { now: this.now() });
+      const own = await ownCertificate(dir, { now: this.now(), inUse: this.current.key });
+      if (own.restored) {
+        this.logger.warn(`The key in ${dir} was gone or could not be used: written again from the key in use (an unusable one is kept aside as key.pem.bad-…)`);
+      }
       // Not by `made`: another process may have renewed it, or an apply failed
       if (own.cert === this.current.cert) {
         return false;

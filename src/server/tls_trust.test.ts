@@ -67,6 +67,17 @@ test('trustAuthorities(caFile) adds the company authority', { skip }, async () =
   assert.ok(tls.getCACertificates('default').some((pem) => pem.trim() === caCert.trim()));
 });
 
+test('a --tls-ca file with a certificate that is not an authority\'s is warned of', { skip }, async () => {
+  const company = await authority();
+  const file = path.join(await mkdtemp(path.join(dir, 'leaf-')), 'ca.pem');
+  await writeFile(file, company.caCert + company.leaf(['localhost']).cert);
+  const warned: string[] = [];
+
+  assert.equal(await trustAuthorities(file, (message) => warned.push(message)), 2);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /1 of its certificates are not an authority's/);
+});
+
 test('a missing --tls-ca file is an error naming it', async () => {
   const file = path.join(dir, 'missing.pem');
   await assert.rejects(trustAuthorities(file), (e: Error) => e.message.startsWith(`--tls-ca ${file}: `));

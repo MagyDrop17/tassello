@@ -48,12 +48,21 @@ export function fingerprintOf(socket: tls.TLSSocket): string | null {
   return socket.getPeerX509Certificate()?.fingerprint256 ?? null;
 }
 
+// [::1] in a URL is ::1 to TLS
+function bare(host: string): string {
+  return host.replace(/^\[|\]$/g, '');
+}
+
+// Whether an authority the hub trusts vouches for the peer's certificate, for that host
+function vouched(socket: tls.TLSSocket, host: string): boolean {
+  return socket.authorized && tls.checkServerIdentity(host, socket.getPeerCertificate()) === undefined;
+}
+
 // The robot's certificate: its fingerprint, and whether an authority vouches
 // for it, for that host (else the hub pins it)
 export function probeCertificate(origin: string): Promise<{ fingerprint: string; trusted: boolean }> {
   const url = new URL(origin);
-  // [::1] in a URL
-  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const host = bare(url.hostname);
   return new Promise((resolve, reject) => {
     const socket = tls.connect({
       host,
@@ -63,9 +72,8 @@ export function probeCertificate(origin: string): Promise<{ fingerprint: string;
       timeout: CONNECT_TIMEOUT_MS,
     });
     socket.once('secureConnect', () => {
-      const certificate = socket.getPeerCertificate();
       const fingerprint = fingerprintOf(socket);
-      const trusted = socket.authorized && tls.checkServerIdentity(host, certificate) === undefined;
+      const trusted = vouched(socket, host);
       socket.end();
       if (!fingerprint) {
         reject(new Error('The robot sent no certificate'));
@@ -103,14 +111,11 @@ class PinnedAgent extends https.Agent {
     };
     socket.once('secureConnect', () => {
       const fingerprint = fingerprintOf(socket);
-      // [::1] in a URL
-      const host = (options.servername || options.host || '').replace(/^\[|\]$/g, '');
-      const vouched = () => socket.authorized && tls.checkServerIdentity(host, socket.getPeerCertificate()) === undefined;
-      if (fingerprint === this.fingerprint || vouched()) {
+      if (fingerprint === this.fingerprint || vouched(socket, bare(options.servername || options.host || ''))) {
         tell(null);
       } else {
         socket.destroy();
-        tell(new Error(`The robot’s certificate changed (${fingerprint ?? 'none'}): remove and add the robot again if it is right`));
+        tell(new Error(`The robot’s certificate changed (${fingerprint ?? 'none'}): it is not the one pinned, and no authority this hub trusts vouches for it for that name. Remove and add the robot again if it is right`));
       }
     });
     socket.once('error', (e) => tell(e));
