@@ -34,27 +34,51 @@ tassello --tls-cert /path/to/cert.pem --tls-key /path/to/key.pem
   in a certificate does not cover the robot's IP address.
 - The user Tassello runs as must be able to read both files. If not, it does not start.
 
-**Renewed files are picked up without a restart.** Tassello looks at both files once a minute, and
-at once on `SIGHUP`. It uses the new pair only if it can be read and the key matches the
-certificate. If not, it keeps serving the previous one and says so in its log. It also warns when
-less than 14 days and less than a quarter of the certificate's lifetime are left, and once it has
-expired.
+**Renewed files are picked up without a restart.** Tassello looks at both files once a minute. It
+uses the new pair only if it can be read, the key matches the certificate and the certificate has
+not expired. If not, it keeps serving the previous one and, when the next look finds the same, says
+so in its log (a renewal caught halfway, between its certificate and its key, is not warned of). It
+also warns when less than 14 days and less than a quarter of the certificate's lifetime are left,
+and once it has expired.
 
-To make it check now, when it runs [as a service](../README.md#as-a-service):
+### As a service
 
-```bash
-sudo systemctl kill --kill-who=main -s HUP tassello
+In the README's [unit](../README.md#as-a-service), the flags go after `exec tassello`, inside the
+quotes, with full paths (a service starts in `/`):
+
+```ini
+ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && exec tassello --tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem'
 ```
 
-`--kill-who=main` matters: without it, systemd also sends the signal to the terminals, commands
-and recordings Tassello started.
+Then:
 
-With `ExecReload=/bin/kill -HUP $MAINPID` in its unit, as the README's has,
-`sudo systemctl reload tassello` does the same.
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart tassello
+```
 
-**Started by hand in a terminal?** With HTTPS on (`--tls` or `--tls-cert`), `SIGHUP` means "check
-the certificate", not "stop". So Tassello keeps running after its terminal closes. Stop it with
-Ctrl-C before closing, or with `kill <pid>`. Better, run it as a service.
+### Did it work
+
+- The log says so at start: `journalctl -u tassello -b | grep -i https`. With `--tls`, it prints
+  the certificate's SHA-256.
+- Open **`https://`**`robot1.example.com:8080`, with the port: the old `http://` address and its
+  bookmarks no longer answer.
+- What the robot serves, seen from another computer:
+
+  ```bash
+  openssl s_client -connect robot1.example.com:8080 -servername robot1.example.com </dev/null \
+    | openssl x509 -noout -subject -ext subjectAltName -dates -fingerprint -sha256
+  ```
+
+When it does not start, or a browser or hub refuses it:
+
+| Says | Why |
+|---|---|
+| `--tls-cert …` or `--tls-key …: EACCES` | The user Tassello runs as cannot read the file |
+| `--tls-key …: … (a key with a passphrase cannot be used)` | Remove it: `openssl pkey -in key.pem -out key-open.pem` |
+| `… the key is not the certificate's` | The two files are of different certificates |
+| The browser: the name does not match | The address used is not in the certificate's names (an IP address, or another name) |
+| The hub: `--tls-ca needs Node 22.19+ or 24.5+` | Update Node.js on the hub |
 
 ## `--tls`: Tassello's own certificate
 
@@ -99,7 +123,6 @@ set -e
 install -d -o robot -g robot -m 700 /etc/tassello/tls
 install -o robot -g robot -m 644 "$RENEWED_LINEAGE/fullchain.pem" /etc/tassello/tls/cert.pem
 install -o robot -g robot -m 600 "$RENEWED_LINEAGE/privkey.pem" /etc/tassello/tls/key.pem
-systemctl kill --kill-who=main -s HUP tassello || true
 ```
 
 Make it executable, and run it once by hand, as certbot runs it only at renewals:
@@ -110,8 +133,8 @@ sudo RENEWED_LINEAGE=/etc/letsencrypt/live/robot1.example.com \
      /etc/letsencrypt/renewal-hooks/deploy/tassello.sh
 ```
 
-Then start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`.
-The last line of the hook only saves the wait: Tassello would see the new files within a minute.
+Then start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`
+([as a service](#as-a-service)). After each renewal, it sees the new files within a minute.
 
 ## Active Directory Certificate Services
 
@@ -123,14 +146,22 @@ Convert the `.pfx` to PEM. The first command takes the robot's certificate, the 
 authorities the `.pfx` holds (export it with all certificates in the path):
 
 ```bash
+umask 077
 openssl pkcs12 -in robot.pfx -clcerts -nokeys -out cert.pem
 openssl pkcs12 -in robot.pfx -cacerts -nokeys >> cert.pem
 openssl pkcs12 -in robot.pfx -nocerts -nodes -out key.pem
-chmod 600 key.pem
 ```
 
 If OpenSSL 3 says the algorithm is unsupported (an old export), add `-legacy`. `key.pem` has no
-passphrase: keep it readable by the Tassello user only.
+passphrase. Hand both to the user Tassello runs as (here `robot`), then delete the copies and the
+`.pfx`:
+
+```bash
+sudo install -d -o robot -g robot -m 700 /etc/tassello/tls
+sudo install -o robot -g robot -m 644 cert.pem /etc/tassello/tls/cert.pem
+sudo install -o robot -g robot -m 600 key.pem /etc/tassello/tls/key.pem
+rm cert.pem key.pem robot.pfx
+```
 
 Renewal is your authority's: replace the two files by hand, or let
 [certmonger](https://pagure.io/certmonger) renew them (it needs a way into AD CS, such as NDES).
@@ -146,24 +177,42 @@ openssl x509 -inform der -in company-ca.cer -out company-ca.pem
 ## step-ca: your own authority
 
 [step-ca](https://smallstep.com/docs/step-ca/) is a small authority you run yourself. With the
-`step` tool set up on the robot to reach it
+`step` tool set up on the robot to reach it, as the user Tassello runs as
 ([`step ca bootstrap`](https://smallstep.com/docs/step-cli/reference/ca/bootstrap/)):
 
 ```bash
-step ca certificate robot1.lan cert.pem key.pem
-tassello --tls-cert cert.pem --tls-key key.pem
+sudo install -d -o robot -g robot -m 700 /etc/tassello/tls
+step ca certificate robot1.lan /etc/tassello/tls/cert.pem /etc/tassello/tls/key.pem
 ```
 
-Its certificates are short-lived (24 hours unless the authority says otherwise), so renew them
-automatically. Keep this running, as a user who may write the files:
+Start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`
+([as a service](#as-a-service)).
+
+Its certificates are short-lived (24 hours unless the authority says otherwise), so they must be
+renewed all the time, through restarts too. Save this as
+`/etc/systemd/system/tassello-cert.service`:
+
+```ini
+[Unit]
+Description=Renew Tassello's certificate
+After=network-online.target
+
+[Service]
+User=robot
+ExecStart=/usr/bin/step ca renew --daemon /etc/tassello/tls/cert.pem /etc/tassello/tls/key.pem
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ```bash
-step ca renew --daemon cert.pem key.pem
+sudo systemctl daemon-reload
+sudo systemctl enable --now tassello-cert
 ```
 
-Tassello sees the new files within a minute. To make it check at once, add
-`--exec "kill -HUP <Tassello's pid>"`. For a setup that survives restarts, use the systemd timer
-of [step-ca's renewal docs](https://smallstep.com/docs/step-ca/renewal/).
+Tassello sees each renewed certificate within a minute. Step-ca's
+[renewal docs](https://smallstep.com/docs/step-ca/renewal/) have other ways.
 
 For a 24 hour certificate, Tassello logs "expires on …: renew it" only when less than 6 hours are
 left: renewal is not working.
@@ -196,8 +245,8 @@ sudo chmod +x /etc/cron.daily/tassello-cert
 sudo /etc/cron.daily/tassello-cert
 ```
 
-Start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`.
-It picks a renewed certificate up within a minute. Tailscale's certificates expire after 90 days.
+Start Tassello with `--tls-cert /etc/tassello/tls/cert.pem --tls-key /etc/tassello/tls/key.pem`
+([as a service](#as-a-service)). It picks a renewed certificate up within a minute. Tailscale's certificates expire after 90 days.
 Use the `.ts.net` name in browsers and hubs.
 
 **NetBird.** Use NetBird's reverse proxy, which serves HTTPS in front of Tassello
@@ -225,8 +274,8 @@ Then restart the hub.
 Or give Tassello the file. Give it to the hub **and** to the `tassello robots` commands:
 
 ```bash
-tassello --hub --tls-ca company-ca.pem
-tassello robots add tb1 https://robot1.corp.example.com:8080 --user admin --tls-ca company-ca.pem
+tassello --hub --tls-ca /etc/tassello/company-ca.pem
+tassello robots add tb1 https://robot1.corp.example.com:8080 --user admin --tls-ca /etc/tassello/company-ca.pem
 ```
 
 A robot added with `--tls-ca` only, on a hub started without it, is added but not reached.
@@ -259,6 +308,11 @@ computer trusts (its system store, and `--tls-ca`). That includes the roots of T
 ## Phones
 
 The phone app (see [mobile.md](mobile.md)) still pins the certificate itself, whoever signed it.
-**After every renewal, phones must pair with the robot again.** With Let's Encrypt, Tailscale or
-step-ca, that is often: about every two months (Let's Encrypt, Tailscale), or daily (step-ca). Phones' browsers are not affected: they behave
-like any browser.
+**After every renewal, phones must pair with the robot again.** With Let's Encrypt or Tailscale
+that is about every two months, with step-ca daily. If people use the app, `--tls` (about every 26
+months) is for now the better choice. Phones' browsers are not affected: they behave like any
+browser.
+
+With `--tls`, the page showing the pairing link was reached past a certificate warning, so it
+proves nothing by itself. Before pairing, compare the SHA-256 in the browser's warning (its
+certificate details) with the one Tassello printed at start.

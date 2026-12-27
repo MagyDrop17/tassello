@@ -14,9 +14,10 @@ noted here.
   reaches the robot over HTTP must add it again, at its `https://` address (see
   [docs/fleet.md](docs/fleet.md#https)).
 - **Certificates renewed with no restart**: the files of `--tls-cert` and `--tls-key` are read again
-  within a minute of a change, or at once on `SIGHUP`. A pair that cannot be used is refused, and
-  the previous one kept. A warning is logged when less than 14 days, and a quarter of the lifetime, are left. With HTTPS on,
-  `SIGHUP` therefore no longer ends the server: stop it with Ctrl-C or `SIGTERM`.
+  within a minute of a change. A pair that cannot be used, or an expired certificate, is refused
+  and the previous one kept. A warning is logged when less than 14 days, and a quarter of the
+  lifetime, are left. `--tls`'s key file, gone or spoilt while Tassello runs, is written again from
+  the key in use, never replaced by a new key.
 - **Company authorities** (`--tls-ca <file>`, on the hub and on `tassello robots`): hubs trust the
   certificates of that authority, and those their computer trusts. Both need Node.js 22.19 or 24.5.
 - A robot a hub had pinned is accepted with a new certificate that a trusted authority vouches for,

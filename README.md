@@ -113,13 +113,13 @@ After=network-online.target
 [Service]
 User=robot
 ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && exec tassello'
-# systemctl reload: check the certificate. Only with --tls or --tls-cert: without, HUP stops it
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+For HTTPS, add its flags after `exec tassello`: see [docs/https.md](docs/https.md#as-a-service).
 
 ## Using it
 
