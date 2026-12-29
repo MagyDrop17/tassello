@@ -303,7 +303,8 @@ its old token, hence the second command: run it as the user the robot's Tassello
 **What a pin is worth then.** Once an authority the hub trusts vouches for a pinned robot's
 certificate, the hub accepts it. So a pinned robot is only as safe as the authorities the hub's
 computer trusts (its system store, and `--tls-ca`). That includes the roots of TLS inspection
-(Zscaler, Netskope…) or of development tools (mkcert), where the computer has them.
+(Zscaler, Netskope…) or of development tools (mkcert), where the computer has them. The hub's log
+says so whenever it accepts a pinned robot this way, once for each new certificate.
 
 ## Phones
 

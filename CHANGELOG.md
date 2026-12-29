@@ -21,7 +21,7 @@ noted here.
 - **Company authorities** (`--tls-ca <file>`, on the hub and on `tassello robots`): hubs trust the
   certificates of that authority, and those their computer trusts. Both need Node.js 22.19 or 24.5.
 - A robot a hub had pinned is accepted with a new certificate that a trusted authority vouches for,
-  for its address: no need to add it again.
+  for its address: no need to add it again. The hub's log says so, once for each certificate.
 - A guide to where certificates come from: [docs/https.md](docs/https.md).
 
 ## 2.1.0

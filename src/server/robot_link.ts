@@ -91,10 +91,14 @@ export function probeCertificate(origin: string): Promise<{ fingerprint: string;
 // the request, its token among them, is sent
 class PinnedAgent extends https.Agent {
   private readonly fingerprint: string;
+  private readonly onVouched: (fingerprint: string) => void;
+  // Told once for each certificate taken on an authority's word
+  private readonly told = new Set<string>();
 
-  constructor(fingerprint: string) {
+  constructor(fingerprint: string, onVouched: (fingerprint: string) => void) {
     super({ keepAlive: true, rejectUnauthorized: false });
     this.fingerprint = fingerprint;
+    this.onVouched = onVouched;
   }
 
   override createConnection(
@@ -111,7 +115,13 @@ class PinnedAgent extends https.Agent {
     };
     socket.once('secureConnect', () => {
       const fingerprint = fingerprintOf(socket);
-      if (fingerprint === this.fingerprint || vouched(socket, bare(options.servername || options.host || ''))) {
+      if (fingerprint === this.fingerprint) {
+        tell(null);
+      } else if (fingerprint && vouched(socket, bare(options.servername || options.host || ''))) {
+        if (!this.told.has(fingerprint)) {
+          this.told.add(fingerprint);
+          this.onVouched(fingerprint);
+        }
         tell(null);
       } else {
         socket.destroy();
@@ -123,12 +133,17 @@ class PinnedAgent extends https.Agent {
   }
 }
 
-// The agent of a robot's connections
-export function agentFor(origin: string, fingerprint: string | null): http.Agent {
+// The agent of a robot's connections. onVouched: a pinned robot's certificate is
+// another, taken as an authority the hub trusts vouches for it
+export function agentFor(
+  origin: string,
+  fingerprint: string | null,
+  onVouched: (fingerprint: string) => void = () => {},
+): http.Agent {
   if (new URL(origin).protocol === 'http:') {
     return new http.Agent({ keepAlive: true });
   }
-  return fingerprint ? new PinnedAgent(fingerprint) : new https.Agent({ keepAlive: true });
+  return fingerprint ? new PinnedAgent(fingerprint, onVouched) : new https.Agent({ keepAlive: true });
 }
 
 // ── Requests ──
@@ -248,7 +263,7 @@ export class RobotLink extends EventEmitter<LinkEvents> {
     this.robot = robot;
     this.logger = logger;
     this.keepAlive = keepAliveWs;
-    this.agent = agentFor(robot.url, robot.fingerprint);
+    this.agent = this.agentOf(robot);
     this.status = {
       id: robot.id,
       state: 'connecting',
@@ -264,6 +279,14 @@ export class RobotLink extends EventEmitter<LinkEvents> {
     };
   }
 
+  private agentOf(robot: StoredRobot): http.Agent {
+    return agentFor(robot.url, robot.fingerprint, (fingerprint) =>
+      this.logger.warn(
+        `Robot ${robot.id}: its certificate (${fingerprint}) is not the one pinned; accepted, as an authority this hub trusts vouches for it`,
+      ),
+    );
+  }
+
   get target(): RobotTarget {
     return { url: this.robot.url, agent: this.agent };
   }
@@ -275,7 +298,7 @@ export class RobotLink extends EventEmitter<LinkEvents> {
     this.robot = robot;
     if (reconnect) {
       this.agent.destroy();
-      this.agent = agentFor(robot.url, robot.fingerprint);
+      this.agent = this.agentOf(robot);
       this.ws?.terminate();
     }
   }

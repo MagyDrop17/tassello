@@ -110,6 +110,32 @@ test('a pinned robot whose certificate is now vouched for is accepted', { skip }
   assert.equal((await get(url, OTHER)).status, 200);
 });
 
+test('a pinned robot accepted on an authority\'s word is told of once, not when its pin matches', { skip }, async (t) => {
+  const company = await authority();
+  const url = await serve(t, company.leaf(['localhost']));
+  await trustAuthorities(company.caFile);
+  const told: string[] = [];
+  const pinned = agentFor(url, OTHER, (fingerprint) => told.push(fingerprint));
+  // A new connection each time
+  const request = () => robotRequest({ url, agent: pinned }, 'GET', '/', { headers: { connection: 'close' } });
+  try {
+    await request();
+    await request();
+  } finally {
+    pinned.destroy();
+  }
+  const { fingerprint } = await probeCertificate(url);
+  assert.deepEqual(told, [fingerprint]);
+
+  const matching = agentFor(url, fingerprint, (other) => told.push(other));
+  try {
+    await robotRequest({ url, agent: matching }, 'GET', '/');
+  } finally {
+    matching.destroy();
+  }
+  assert.equal(told.length, 1);
+});
+
 test('a pinned robot with a vouched certificate for another name is refused', { skip }, async (t) => {
   const company = await authority();
   const url = await serve(t, company.leaf(['other.example']));
